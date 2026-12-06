@@ -68,6 +68,17 @@ Inspecting the largest strict OOF divergences (`Notch Gap = Agency Notch - Shado
 
 ---
 
+## Gold Signal Bus Contract (`an8rok-labs.signals_credit.v1_default_risk`)
+
+In addition to the interactive Streamlit workbench, Spoke 3 publishes a weekly batch default-risk contract to BigQuery (`an8rok-labs.signals_credit.v1_default_risk`, location `US`, clustered by `market, security_id`, atomic `WRITE_TRUNCATE`) across the 192-equity US + India (`.NS`) universe in `equity_marts` / `equity_core`:
+
+- **Track 1 — Fundamental Scorecard (`src/signals_publisher.py`):** Scores `CORPORATE_NON_FIN` and Indian `REAL_ESTATE_REIT` issuers with the frozen `OrdinalLogistic` bundle (`artifacts/model_bundle.joblib`), converting monetary inputs to INR Rs. crore (`USDINR=X`), mapping US GICS sectors to NSE taxonomy, and projecting the 18-notch probability distribution onto a strictly monotonic 1-year empirical S&P default-rate curve (`pd_12m_fundamental`).
+- **Track 2 — Structural Merton/KMV (`src/merton.py`):** Currency-invariant iterative $(V_A, \sigma_A)$ solver initialized from Bharath–Shumway (2008) over 252-day equity volatility ($\ge 60$ trading days), local risk-free rates (`DGS10` / `INDIRLTLT01STM`), and template-aware default points ($D = \text{STD} + 0.5\cdot\text{LTD}$), mapped to `pd_12m_merton` via heavy-tailed Student-$t$ ($\text{df} = 5$) EDF calibration (`[0.0001, 0.9999]`, zero-debt floor at `DtD = 10.0` / `1 bps`).
+- **Template Guards & Blending:** All `FINANCIAL_INSTITUTIONS` and US `REAL_ESTATE_REIT` issuers are guarded (`is_template_guarded = TRUE`, corporate `shadow_notch = NULL`) and routed to `MERTON_ONLY` (never substituting bank deposits for corporate debt). Unguarded issuers blend into headline `pd_12m` (`HYBRID_50_50` for IN, `HYBRID_30_70` for US), emitting `expected_credit_loss_1y` (60% LGD), `distress_tier`, and within-`(market, analysis_template)` `credit_risk_z`.
+- **Automated Schedule:** Cloud Run Job `credit-signals-etl` (`us-west1`) runs `python scripts/publish_credit_signals.py` every **Monday at 5:00 AM PT** (`0 5 * * 1`, `America/Los_Angeles`) via Cloud Scheduler job `credit-signals-weekly` (between `equity-fundamentals-weekly-etl` at 4:00 AM and `macro-recession-weekly` at 6:00 AM). Local preview: `python scripts/publish_credit_signals.py --dry-run`.
+
+---
+
 ## Local Setup, Verification & Repo Structure
 
 ```bash

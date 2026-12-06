@@ -7,5 +7,7 @@ tests/
 docs/
 .agent/
 artifacts/
+cache/
 .pytest_cache/
+pytest.ini
 README.md

@@ -22,4 +22,5 @@ build/
 *.log
 
 artifacts/
+cache/
 data/raw/*.xlsx
