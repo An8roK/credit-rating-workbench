@@ -68,14 +68,25 @@ Inspecting the largest strict OOF divergences (`Notch Gap = Agency Notch - Shado
 
 ---
 
-## Gold Signal Bus Contract (`an8rok-labs.signals_credit.v1_default_risk`)
+## Gold Signal Bus Contracts (`an8rok-labs.signals_credit.*`)
 
-In addition to the interactive Streamlit workbench, Spoke 3 publishes a weekly batch default-risk contract to BigQuery (`an8rok-labs.signals_credit.v1_default_risk`, location `US`, clustered by `market, security_id`, atomic `WRITE_TRUNCATE`) across the 192-equity US + India (`.NS`) universe in `equity_marts` / `equity_core`:
+In addition to the interactive Streamlit workbench, Spoke 3 publishes two Gold credit-signal contracts to BigQuery (`an8rok-labs.signals_credit`, location `US`) in one unified weekly batch execution (`scripts/publish_credit_signals.py`):
+
+### 1. Corporate Default Risk (`v1_default_risk`)
+Published across the 192-equity US + India (`.NS`) universe in `equity_marts` / `equity_core` (clustered by `market, security_id`, atomic `WRITE_TRUNCATE`):
 
 - **Track 1 — Fundamental Scorecard (`src/signals_publisher.py`):** Scores `CORPORATE_NON_FIN` and Indian `REAL_ESTATE_REIT` issuers with the frozen `OrdinalLogistic` bundle (`artifacts/model_bundle.joblib`), converting monetary inputs to INR Rs. crore (`USDINR=X`), mapping US GICS sectors to NSE taxonomy, and projecting the 18-notch probability distribution onto a strictly monotonic 1-year empirical S&P default-rate curve (`pd_12m_fundamental`).
 - **Track 2 — Structural Merton/KMV (`src/merton.py`):** Currency-invariant iterative $(V_A, \sigma_A)$ solver initialized from Bharath–Shumway (2008) over 252-day equity volatility ($\ge 60$ trading days), local risk-free rates (`DGS10` / `INDIRLTLT01STM`), and template-aware default points ($D = \text{STD} + 0.5\cdot\text{LTD}$), mapped to `pd_12m_merton` via heavy-tailed Student-$t$ ($\text{df} = 5$) EDF calibration (`[0.0001, 0.9999]`, zero-debt floor at `DtD = 10.0` / `1 bps`).
 - **Template Guards & Blending:** All `FINANCIAL_INSTITUTIONS` and US `REAL_ESTATE_REIT` issuers are guarded (`is_template_guarded = TRUE`, corporate `shadow_notch = NULL`) and routed to `MERTON_ONLY` (never substituting bank deposits for corporate debt). Unguarded issuers blend into headline `pd_12m` (`HYBRID_50_50` for IN, `HYBRID_30_70` for US), emitting `expected_credit_loss_1y` (60% LGD), `distress_tier`, and within-`(market, analysis_template)` `credit_risk_z`.
-- **Automated Schedule:** Cloud Run Job `credit-signals-etl` (`us-west1`) runs `python scripts/publish_credit_signals.py` every **Monday at 5:00 AM PT** (`0 5 * * 1`, `America/Los_Angeles`) via Cloud Scheduler job `credit-signals-weekly` (between `equity-fundamentals-weekly-etl` at 4:00 AM and `macro-recession-weekly` at 6:00 AM). Local preview: `python scripts/publish_credit_signals.py --dry-run`.
+
+### 2. Market Credit Spreads (`v1_market_spreads`)
+Daily US corporate credit-spread time series (`src/market_spreads.py`, partitioned by `MONTH(trade_date)`, clustered by `trade_date`) archived permanently in BigQuery via **idempotent `MERGE` on `trade_date`**:
+
+- **Sources & Resilient Failover:** Fetches ICE BofA OAS (`BAMLH0A0HYM2` HY, `BAMLC0A0CM` IG, `BAMLC0A4CBBB` BBB) and Moody's long-history spreads back to 1986 (`BAA10Y`, `AAA10Y`) from FRED (`fredgraph.csv` primary with fast-failover to the FRED REST API via `FRED_API_KEY`). Stored in both bps and decimal with derived `hy_ig_spread_bps` and `baa_aaa_spread_bps`, plus bounded holiday forward-fill (`<= 3` business days).
+- **Causal Rolling Regimes:** Computes strictly causal trailing 1Y (`252d`) and 3Y (`756d`) z-scores (clamped to `[-3.0, +3.0]`) and percentile ranks for HY OAS, IG OAS, and Moody's Baa-10Y, classifying daily `spread_regime` (`TIGHT < -0.5`, `NEUTRAL [-0.5, 0.75)`, `WIDENING [0.75, 1.5)`, `STRESSED >= 1.5`) from `hy_oas_z_3y` (falling back to `baa_10y_z_3y` for pre-OAS historical dates).
+- **Permanent Archive & Guard:** Staging-table `MERGE` uses `COALESCE` preservation (no `DELETE`) so archived ICE BofA OAS history is never overwritten as FRED's rolling window advances, guarded against empty or partial FRED fetches.
+
+- **Automated Schedule:** Cloud Run Job `credit-signals-etl` (`us-west1`, `1Gi` RAM / `1` vCPU, mounting `fred-api-key:latest` as `FRED_API_KEY`) runs `python scripts/publish_credit_signals.py` every **Monday at 5:00 AM PT** (`0 5 * * 1`, `America/Los_Angeles`) via Cloud Scheduler job `credit-signals-weekly` (between `equity-fundamentals-weekly-etl` at 4:00 AM and `macro-recession-weekly` at 6:00 AM). Local preview: `python scripts/publish_credit_signals.py --dry-run`.
 
 ---
 
@@ -115,9 +126,16 @@ credit-rating-workbench/
 │   ├── features.py                               # Leakage-free CreditFeatureTransformer & stress propagation
 │   ├── modeling.py                               # OrdinalLogistic, HistGradientBoosting, IG-Cliff, Dual CV
 │   ├── charts.py                                 # Reusable Plotly charts for all 4 tabs
+│   ├── merton.py                                 # Structural Merton/KMV solver & Student-t EDF calibration
+│   ├── signals_publisher.py                      # Batch default-risk publisher -> signals_credit.v1_default_risk
+│   ├── market_spreads.py                         # Daily FRED credit spreads publisher -> signals_credit.v1_market_spreads
 │   └── train.py                                  # Offline training CLI -> writes artifacts/
+├── scripts/
+│   └── publish_credit_signals.py                 # Weekly Cloud Run Job CLI (v1_default_risk + v1_market_spreads)
 ├── artifacts/                                    # Generated by src.train (1.85 MB, baked into Docker image)
 ├── tests/
+│   ├── test_credit_signals.py                    # Unit tests for Merton/KMV & v1_default_risk publisher
+│   ├── test_market_spreads.py                    # Unit tests for FRED spreads, causal z-scores & MERGE idempotency
 │   └── verify_pipeline.py                        # 6-suite automated pipeline & monotonicity verifier
 ├── main.py                                       # 4-tab Streamlit workbench entrypoint
 ├── Dockerfile                                    # Lean python:3.14-slim Cloud Run image (512 MiB RAM)

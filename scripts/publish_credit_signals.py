@@ -1,4 +1,4 @@
-"""CLI entrypoint for publishing `an8rok-labs.signals_credit.v1_default_risk`."""
+"""CLI entrypoint for publishing `signals_credit.v1_default_risk` and `v1_market_spreads`."""
 
 from __future__ import annotations
 
@@ -14,6 +14,11 @@ if str(REPO_ROOT) not in sys.path:
 
 import pandas as pd
 
+from src.market_spreads import (
+    DEFAULT_DRY_RUN_PATH as DEFAULT_SPREADS_DRY_RUN_PATH,
+    TARGET_TABLE as SPREADS_TARGET_TABLE,
+    publish_market_spreads,
+)
 from src.signals_publisher import (
     DEFAULT_BQ_LOCATION,
     DEFAULT_BUNDLE_PATH,
@@ -92,9 +97,51 @@ def _print_summary(df: pd.DataFrame, dry_run: bool, output_path: Path) -> None:
         print(sample[guard_cols].to_string(index=False))
 
 
+def _print_spreads_summary(
+    df: pd.DataFrame,
+    dry_run: bool,
+    output_path: Path,
+    project_id: str,
+) -> None:
+    mode = (
+        f"DRY-RUN (saved to {output_path})"
+        if dry_run
+        else f"MERGED ({project_id}.{TARGET_DATASET}.{SPREADS_TARGET_TABLE})"
+    )
+    print(f"\n=== Market Credit Spreads Run Complete | {mode} ===")
+    baa_dates = df.loc[df["moodys_baa_10y_bps"].notna(), "trade_date"]
+    oas_dates = df.loc[df["hy_oas_bps"].notna(), "trade_date"]
+    print(
+        f"Total rows: {len(df)} | "
+        f"Moody's BAA10Y: {baa_dates.min()} -> {baa_dates.max()} ({len(baa_dates)} rows) | "
+        f"ICE BofA HY OAS: {oas_dates.min()} -> {oas_dates.max()} ({len(oas_dates)} rows)"
+    )
+
+    print("\n--- Spread Regime Distribution ---")
+    regimes = df["spread_regime"].fillna("WARMUP").value_counts().reset_index()
+    regimes.columns = ["spread_regime", "count"]
+    print(regimes.to_string(index=False))
+
+    snap_cols = [
+        "trade_date",
+        "hy_oas_bps",
+        "ig_oas_bps",
+        "bbb_oas_bps",
+        "hy_ig_spread_bps",
+        "moodys_baa_10y_bps",
+        "hy_oas_z_3y",
+        "spread_regime",
+    ]
+    print("\n--- Latest 5 Trading Days Snapshot ---")
+    print(df.tail(5)[snap_cols].to_string(index=False))
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Batch credit-risk publisher for an8rok-labs.signals_credit.v1_default_risk"
+        description=(
+            "Batch credit-signals publisher for "
+            "an8rok-labs.signals_credit.{v1_default_risk, v1_market_spreads}"
+        )
     )
     parser.add_argument(
         "--project-id",
@@ -121,7 +168,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--dry-run-output",
         type=Path,
         default=REPO_ROOT / DEFAULT_DRY_RUN_PATH,
-        help="Parquet output path when --dry-run is set",
+        help="Parquet output path for v1_default_risk when --dry-run is set",
+    )
+    parser.add_argument(
+        "--spreads-dry-run-output",
+        type=Path,
+        default=REPO_ROOT / DEFAULT_SPREADS_DRY_RUN_PATH,
+        help="Parquet output path for v1_market_spreads when --dry-run is set",
     )
     return parser.parse_args(argv)
 
@@ -136,6 +189,19 @@ def main(argv: list[str] | None = None) -> int:
         dry_run_output=args.dry_run_output,
     )
     _print_summary(df, dry_run=args.dry_run, output_path=args.dry_run_output)
+
+    spreads_df = publish_market_spreads(
+        project_id=args.project_id,
+        location=args.location,
+        dry_run=args.dry_run,
+        dry_run_output=args.spreads_dry_run_output,
+    )
+    _print_spreads_summary(
+        spreads_df,
+        dry_run=args.dry_run,
+        output_path=args.spreads_dry_run_output,
+        project_id=args.project_id,
+    )
     return 0
 
 
